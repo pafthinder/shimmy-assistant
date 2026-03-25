@@ -15,6 +15,11 @@ TEMPLATES_SHEET = "message templates"
 
 SEND_TIMEOUT_SECONDS = 300  # 5 minutes to confirm/cancel
 
+BRAVE_PATH = os.getenv(
+    "BRAVE_PATH",
+    r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+)
+
 if not TELEGRAM_BOT_TOKEN:
     raise RuntimeError("TELEGRAM_BOT_TOKEN is not set in .env")
 if not TELEGRAM_ALLOWED_USER_ID:

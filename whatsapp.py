@@ -81,8 +81,14 @@ async def send_whatsapp_message(phone: str, message: str) -> str:
         ctx = await p.chromium.launch_persistent_context(
             user_data_dir=config.WHATSAPP_SESSION_DIR,
             headless=headless,
+            executable_path=config.BRAVE_PATH,
             args=["--no-sandbox", "--disable-dev-shm-usage"],
             viewport={"width": 1280, "height": 900},
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/122.0.0.0 Safari/537.36"
+            ),
         )
 
         page = await ctx.new_page()
@@ -113,6 +119,17 @@ async def send_whatsapp_message(phone: str, message: str) -> str:
         await page.goto(url, wait_until="domcontentloaded")
         await _human_delay()
 
+        # Handle "WhatsApp is open in another window" dialog
+        try:
+            use_here_btn = await page.wait_for_selector(
+                'div[role="button"] >> text="Use here"', timeout=3_000
+            )
+            await use_here_btn.click()
+            log.info("Clicked 'Use here' to take over session")
+            await _human_delay()
+        except PWTimeout:
+            pass  # dialog didn't appear — fine
+
         # Check for "invalid phone number" error
         try:
             await page.wait_for_selector(
@@ -127,26 +144,36 @@ async def send_whatsapp_message(phone: str, message: str) -> str:
         except PWTimeout:
             pass  # no error popup — good
 
-        # Wait for the send button to become active (conversation loaded)
+        # Wait for the compose box (confirms conversation loaded)
+        compose = page.locator('div[contenteditable="true"][data-tab="10"], div[contenteditable="true"][data-tab="6"], div[contenteditable="true"]').first
         try:
-            send_btn = await page.wait_for_selector(
-                '[data-testid="compose-btn-send"]', timeout=30_000
-            )
+            await compose.wait_for(timeout=30_000)
         except PWTimeout:
             screenshot = _screenshot_path()
             await page.screenshot(path=screenshot)
             await ctx.close()
             raise RuntimeError(
-                f"Send button did not appear — conversation may not have loaded. "
+                f"Compose box did not appear — conversation may not have loaded. "
                 f"Screenshot saved: {screenshot}"
             )
 
         await _human_delay()
 
-        # Click send
-        await send_btn.click()
-        log.info("Send button clicked")
-        await _human_delay()
+        # Click compose box to focus it, then send
+        await compose.click()
+        await page.keyboard.press("Enter")
+        log.info("Message sent via Enter")
+
+        # Wait for single checkmark — confirms message reached WA servers
+        # (clock emoji = still pending; check = server confirmed receipt)
+        try:
+            await page.wait_for_selector(
+                'span[data-icon="msg-check"], span[data-icon="msg-dblcheck"]',
+                timeout=15_000,
+            )
+            log.info("Message delivery confirmed (checkmark appeared)")
+        except PWTimeout:
+            log.warning("Checkmark did not appear within 15s — message may be pending")
 
         # Take confirmation screenshot
         screenshot = _screenshot_path()
