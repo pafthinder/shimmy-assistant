@@ -1,0 +1,7 @@
+.env
+credentials.json
+token.json
+whatsapp_session/
+venv/
+__pycache__/
+*.pyc

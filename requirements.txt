@@ -1,0 +1,6 @@
+python-telegram-bot[job-queue]==20.7
+playwright==1.41.0
+python-dotenv==1.0.0
+google-auth
+google-auth-oauthlib
+google-api-python-client
