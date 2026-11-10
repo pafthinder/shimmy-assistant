@@ -1,0 +1,11 @@
+.git
+venv
+shimmyassistant
+__pycache__
+*.pyc
+data
+screenshots
+whatsapp_session
+.env
+token.json
+credentials.json

@@ -1,0 +1,12 @@
+# Transfers → report sheet + clients sheet. WhatsApp /send needs a browser
+# + QR login and is not set up in this container yet.
+# Update: git pull && docker compose up -d --build
+services:
+  shimmy-assistant:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # token.json is rewritten when Google refreshes the login → keep it on the host
+      - ./token.json:/app/token.json
+      - ./credentials.json:/app/credentials.json:ro
