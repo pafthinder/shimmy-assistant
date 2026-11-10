@@ -15,10 +15,17 @@ TEMPLATES_SHEET = "message templates"
 
 SEND_TIMEOUT_SECONDS = 300  # 5 minutes to confirm/cancel
 
-BRAVE_PATH = os.getenv(
-    "BRAVE_PATH",
-    r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-)
+# Browser for WhatsApp Web. Unset (or a path that doesn't exist, e.g. the old
+# Windows Brave path) → None → Playwright's own bundled Chromium (Linux/VPS).
+_brave = os.getenv("BRAVE_PATH", "")
+BRAVE_PATH = _brave if _brave and os.path.exists(_brave) else None
+
+# Monthly transfer report ("Raport miesięczny") — a DIFFERENT spreadsheet from
+# SPREADSHEET_ID above (clients). Written by the sheet/ package.
+REPORT_SPREADSHEET_ID = "1iC1Tv1Izj1F2YbA4q7it_MAo0ocz-Py-Crw1XBj5n7U"
+# Tab used by the manual CLI tools (sheet.autofill, sheet.receipts_to_sheet).
+# Telegram entries pick the tab from the date ("Listopad 26") automatically.
+REPORT_TAB = "Październik 26"
 
 if not TELEGRAM_BOT_TOKEN:
     raise RuntimeError("TELEGRAM_BOT_TOKEN is not set in .env")

@@ -16,8 +16,7 @@ from googleapiclient.discovery import build
 
 SCOPES = [
     'https://www.googleapis.com/auth/spreadsheets',
-    'https://www.googleapis.com/auth/drive.readonly',
-]
+]  # changing this → delete token.json and log in again
 
 # Credentials in the same dir as this file
 REPO_ROOT = Path(__file__).parent

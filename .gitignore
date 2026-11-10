@@ -5,3 +5,6 @@ whatsapp_session/
 venv/
 __pycache__/
 *.pyc
+
+# client data (booking exports, dispatch texts, receipts) — never commit
+data/
