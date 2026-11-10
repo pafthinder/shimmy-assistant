@@ -8,6 +8,10 @@ Commands:
   /cancel                              — cancel the pending send
   /help                                — show available commands
 
+Transfer messages (no slash) go straight to the monthly transfer sheet:
+  "wylot 10:30", "przylot 10:20, koszt 5 zł", "AB 6:15", "AB HP 7:00", "SM 13:00"
+  → buttons "Dziś" / "Inny dzień" → written via sheet/entry.py
+
 Architecture:
   - python-telegram-bot v20+ (async)
   - Pending send state stored in context.user_data (per-user, survives handler calls)
@@ -20,15 +24,20 @@ import logging
 import os
 import sys
 
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    MessageHandler,
+    filters,
 )
 
 import config
 import sheets
+import transfers
+from sheet import entry as sheet_entry
 import whatsapp
 
 logging.basicConfig(
@@ -101,7 +110,12 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/list — show clients who haven't received an offer yet\n\n"
         "/confirm — send the previewed message\n\n"
         "/cancel — abort the pending send\n\n"
-        "/help — this message"
+        "/help — this message\n\n"
+        "Transfer do arkusza (bez ukośnika):\n"
+        "  wylot 10:30\n"
+        "  przylot 10:20, koszt 5 zł\n"
+        "  AB 6:15 / AB HP 7:00 / SM 13:00\n"
+        "→ potem przycisk Dziś / Inny dzień (data DD.MM)"
     )
 
 
@@ -301,6 +315,101 @@ async def cancel_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 # ---------------------------------------------------------------------------
+# Transfer messages → monthly transfer sheet (tabelki project)
+# ---------------------------------------------------------------------------
+
+TRANSFER_HINT = (
+    "Nie rozpoznano. Przykłady:\n"
+    "  wylot 10:30\n"
+    "  przylot 10:20, koszt 5 zł\n"
+    "  AB 6:15 / AB HP 7:00 / SM 13:00"
+)
+
+
+# One sheet write at a time: two quick messages for the same day would
+# otherwise race for the same empty row (and sheet.entry isn't thread-safe).
+_sheet_lock = asyncio.Lock()
+
+
+async def _write_transfer(message, entry: dict, day) -> None:
+    """Write one transfer to the monthly report sheet and report the result."""
+    await message.reply_text(f"Zapisuję: {transfers.describe(entry, day)}…")
+    async with _sheet_lock:
+        # Google's client blocks — run it off the event loop so the bot stays responsive.
+        res = await asyncio.to_thread(
+            sheet_entry.write_transfer, day.isoformat(), entry["time"], entry["type"], entry.get("cost"))
+    if res.get("status") == "error":
+        log.error("Transfer write failed: %s", res.get("message"))
+
+    if res.get("status") == "written":
+        cost = f", koszt {res['cost']}" if res.get("cost") is not None else ""
+        await message.reply_text(
+            f"✅ {res['zlecenie']} {entry['time']} → {res['day_label']} ({res['tab']}), "
+            f"wiersz {res['row']}, prowizja {res['prowizja']}{cost}"
+        )
+    elif res.get("status") == "duplicate":
+        await message.reply_text(f"⚠️ {res['message']}")
+    else:
+        await message.reply_text(f"🔴 {res.get('message', 'nieznany błąd')}")
+
+
+@allowed_only
+async def transfer_text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = update.message.text or ""
+    pending = context.user_data.get("transfer")
+    entry = transfers.parse_transfer(text)
+
+    if entry is None:
+        if pending and pending.get("awaiting_date"):
+            day = transfers.parse_day(text)
+            if day is None:
+                await update.message.reply_text("Nie rozumiem daty. Wpisz DD.MM, np. 09.11")
+                return
+            context.user_data.pop("transfer", None)
+            await _write_transfer(update.message, pending["entry"], day)
+            return
+        await update.message.reply_text(TRANSFER_HINT)
+        return
+
+    # A new transfer message replaces anything still pending.
+    # "Dziś" = the day the message arrived, fixed now (not at tap time, which
+    # could already be after midnight).
+    today = transfers.today_warsaw()
+    context.user_data["transfer"] = {"entry": entry, "awaiting_date": False, "today": today}
+    cost = f", koszt {entry['cost']}" if entry.get("cost") else ""
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton(f"Dziś ({today:%d.%m})", callback_data="tr_today"),
+        InlineKeyboardButton("Inny dzień", callback_data="tr_other"),
+    ]])
+    await update.message.reply_text(
+        f"{entry['type']} {entry['time']}{cost} — który dzień?", reply_markup=keyboard
+    )
+
+
+@allowed_only
+async def transfer_button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    pending = context.user_data.get("transfer")
+    if not pending:
+        await query.edit_message_text("Brak oczekującego wpisu — wyślij go jeszcze raz.")
+        return
+
+    if query.data == "tr_today":
+        # Clear before writing so a double tap can't write twice.
+        context.user_data.pop("transfer", None)
+        day = pending["today"]
+        await query.edit_message_text(f"{transfers.describe(pending['entry'], day)}")
+        await _write_transfer(query.message, pending["entry"], day)
+    elif query.data == "tr_other":
+        pending["awaiting_date"] = True
+        await query.edit_message_text(
+            f"{pending['entry']['type']} {pending['entry']['time']} — "
+            f"podaj datę w formacie DD.MM (np. 09.11)"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Global error handler
 # ---------------------------------------------------------------------------
 
@@ -330,6 +439,11 @@ def main() -> None:
     app.add_handler(CommandHandler("send",    send_handler))
     app.add_handler(CommandHandler("confirm", confirm_handler))
     app.add_handler(CommandHandler("cancel",  cancel_handler))
+    app.add_handler(CallbackQueryHandler(transfer_button_handler, pattern=r"^tr_"))
+    # MESSAGE only: edited messages arrive without update.message — editing a
+    # sent transfer changes nothing; send a new message instead.
+    app.add_handler(MessageHandler(
+        filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND, transfer_text_handler))
     app.add_error_handler(error_handler)
 
     log.info("Bot running. Allowed user ID: %d", config.TELEGRAM_ALLOWED_USER_ID)
